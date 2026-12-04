@@ -1,0 +1,89 @@
+{
+  "manager_tests": 177,
+  "plugin_tests": 173,
+  "cloud_tests": 24,
+  "all_passed": true,
+  "native_editor": {
+    "passed": true,
+    "native_tests": {
+      "XH_SelfTest": 0,
+      "XH_SearchSelfTest": 0,
+      "XH_GraphSelfTest": 0,
+      "XH_CaptureSelfTest": 0,
+      "XH_ParameterSelfTest": 0,
+      "XH_SynonymSelfTest": 0,
+      "XH_TooltipSelfTest": 0,
+      "XH_LabelSelfTest": 0,
+      "XH_StabilitySelfTest": 0
+    },
+    "import_files": 4,
+    "imported": 96,
+    "import_ms": 81.2,
+    "incremental_native_verified": true,
+    "manual_edit_full_refresh_verified": true,
+    "dirty_packages_unchanged": true,
+    "real_api_called": false,
+    "assets_saved": false,
+    "exit_code": 0,
+    "original_files_unchanged": true,
+    "created_files": [
+      "Config/DefaultEngine.ini",
+      "Config/DefaultInput.ini"
+    ]
+  },
+  "api_worker": {
+    "scope": "Offline synthetic API worker scheduling; no real API calls, secrets, or project dictionary modified.",
+    "new_worker_tests": 10,
+    "existing_translation_tests": 9,
+    "tests_passed": true,
+    "concurrency_default": 2,
+    "concurrency_range": [
+      1,
+      4
+    ],
+    "max_unimported_plus_inflight_batches": 8,
+    "protocol_unchanged": true,
+    "items_in_benchmark": 144,
+    "batches_in_benchmark": 6,
+    "synthetic_latency_seconds_per_batch": 0.08,
+    "serial_median_seconds": 0.5077709000033792,
+    "parallel_median_seconds": 0.2578573999926448,
+    "synthetic_speedup": 1.9691926623702212,
+    "real_api_called": false,
+    "limitations": "The benchmark excludes provider behavior, network variation and UE dictionary import; it is not an end-to-end online speed claim."
+  },
+  "online_api_tested": false,
+  "remote_pc_tested": false,
+  "packaging": {
+    "cpp_unchanged_from_0216_r4": true,
+    "source_validation": {
+      "files": 90,
+      "python_files_compiled": 59,
+      "empty_personal_dictionary": true,
+      "generated_or_private_files": false
+    },
+    "offline_validation": {
+      "plugin_selections": 2,
+      "source_selected": "XHNodeChinese-0.2.17-source-r4.zip",
+      "old_source_migrations": [
+        {
+          "old": "XHNodeChinese-0.2.16-source-r2.zip",
+          "upgraded_to": "XHNodeChinese-0.2.17-source-r4.zip",
+          "passed": true
+        },
+        {
+          "old": "XHNodeChinese-0.2.16-source-r3.zip",
+          "upgraded_to": "XHNodeChinese-0.2.17-source-r4.zip",
+          "passed": true
+        },
+        {
+          "old": "XHNodeChinese-0.2.16-source-r4.zip",
+          "upgraded_to": "XHNodeChinese-0.2.17-source-r4.zip",
+          "passed": true
+        }
+      ],
+      "customized_source_preserved": true,
+      "passed": true
+    }
+  }
+}

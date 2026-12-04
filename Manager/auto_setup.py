@@ -68,8 +68,8 @@ def discover_source(saved, base, state, output):
             info=source_info(saved)
             # Upgrade only explicitly listed, unmodified old distributions.
             # A user's custom archive or deliberately selected newer version wins.
-            if (bundled and bundled[0]['version']==info['version'] and
-                bundled[0]['source_revision']>info['source_revision'] and
+            if (bundled and (core.version_tuple(bundled[0]['version'])>core.version_tuple(info['version']) or
+                  (bundled[0]['version']==info['version'] and bundled[0]['source_revision']>info['source_revision'])) and
                 core.digest(saved) in bundled[1].get('replaces_sha256',[])):
                 return bundled[0]
             return info

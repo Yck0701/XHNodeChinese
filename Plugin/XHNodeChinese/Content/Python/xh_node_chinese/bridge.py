@@ -112,12 +112,17 @@ class Bridge:
         self.dll.XH_ScanMs.restype = ctypes.c_double
         self.terms = {}
 
-    def rebuild(self, plugin, enabled, bilingual, long_terms=None):
-        terms = dictionary(plugin, long_terms)  # Parse fully before changing the live map.
+    def _maps(self, plugin, long_terms=None):
+        terms = dictionary(plugin, long_terms)
         personal = {r['Source']:r['Translation'] for r in core.load_dictionary(Path(plugin)/'Dictionaries/User.csv')
                     if not any(r[k] for k in ('Namespace','Key','Category'))}
         graph_terms = graph_dictionary(plugin, long_terms)
-        known_terms = export_dictionary(plugin, long_terms)
+        known_terms = dict(graph_terms)
+        known_terms.update(terms)
+        return terms,personal,graph_terms,known_terms
+
+    def rebuild(self, plugin, enabled, bilingual, long_terms=None, _maps=None):
+        terms,personal,graph_terms,known_terms = _maps or self._maps(plugin,long_terms)
         self.dll.XH_Clear()
         for source, translation in terms.items():
             self.dll.XH_Add(source, translation)
@@ -133,10 +138,48 @@ class Bridge:
         self.terms = terms
         self.known_terms = known_terms
         self.personal = personal
+        self.graph_terms = graph_terms
+        self.last_refresh_mode = 'full'
         self.enable(enabled, bilingual)
+
+    def refresh(self, plugin, enabled, bilingual, long_terms=None):
+        """Append safe new translations without clearing every widget binding.
+
+        Edits, removals and normalized collisions use the original full rebuild
+        so dictionary precedence and disabling/restoring stay identical.
+        """
+        maps=self._maps(plugin,long_terms)
+        terms,personal,graph_terms,known_terms=maps
+        previous=(getattr(self,'terms',{}),getattr(self,'personal',{}),getattr(self,'graph_terms',{}))
+        current=(terms,personal,graph_terms)
+        additions=[]
+        safe=hasattr(self,'graph_terms')
+        for old,new in zip(previous,current):
+            if any(source not in new or new[source]!=value for source,value in old.items()):safe=False
+            additions.append({source:value for source,value in new.items() if source not in old})
+        # C++ Normalize folds whitespace, case, and the full-width colon.
+        key=lambda s:' '.join(s.split()).lower().replace('：',':')
+        if safe:
+            for old,added in zip(previous,additions):
+                incoming={key(s) for s in added}
+                if incoming and any(key(s) in incoming for s in old):safe=False;break
+        if not safe:
+            self.rebuild(plugin,enabled,bilingual,long_terms,_maps=maps)
+            return 'full'
+        added_terms,added_personal,added_graph=additions
+        for source,value in added_terms.items():self.dll.XH_Add(source,value)
+        for source,value in added_personal.items():
+            self.dll.XH_Add(source,value);self.dll.XH_AddLegacy(source,value)
+        for source,value in added_graph.items():self.dll.XH_AddGraph(source,value)
+        for source,value in added_personal.items():self.dll.XH_AddGraph(source,value)
+        self.terms,self.personal,self.graph_terms,self.known_terms=maps[0],maps[1],maps[2],maps[3]
+        self.last_refresh_mode='incremental' if any(additions) else 'unchanged'
+        if getattr(self,'_enabled_mode',None)!=(bool(enabled),bool(bilingual)):self.enable(enabled,bilingual)
+        return self.last_refresh_mode
 
     def enable(self, enabled, bilingual):
         self.dll.XH_Enable(enabled, bilingual)
+        self._enabled_mode=(bool(enabled),bool(bilingual))
 
     def collect(self, enabled):
         self.dll.XH_Collect(int(enabled))

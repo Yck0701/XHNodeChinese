@@ -29,10 +29,10 @@ class SourceSelectionTests(unittest.TestCase):
             for name,data in files.items():z.writestr('XHNodeChinese/'+name,data)
         return path
 
-    def bundle(self, replaces=()):
-        path=self.archive(self.release/'plugin-source-r4.zip',4)
+    def bundle(self, replaces=(), version='0.2.16'):
+        path=self.archive(self.release/'plugin-source-r4.zip',4,version)
         core.write_json(self.release/'manifest.json',{'source':{
-            'url':path.name,'sha256':core.digest(path),'version':'0.2.16','replaces_sha256':list(replaces)}})
+            'url':path.name,'sha256':core.digest(path),'version':version,'replaces_sha256':list(replaces)}})
         return str(path.resolve())
 
     def discover(self, saved=''):
@@ -47,6 +47,16 @@ class SourceSelectionTests(unittest.TestCase):
         old=self.archive(self.root/'custom-source.zip',2,custom=True)
         self.bundle(['0'*64])
         self.assertEqual(self.discover(str(old))['path'],str(old.resolve()))
+
+    def test_known_source_migrates_to_new_plugin_version(self):
+        old=self.archive(self.root/'old-source.zip',4)
+        new=self.bundle([core.digest(old)],version='0.2.17')
+        self.assertEqual(self.discover(str(old))['path'],new)
+
+    def test_cross_version_custom_source_is_preserved(self):
+        custom=self.archive(self.root/'custom-source.zip',4,custom=True)
+        self.bundle(['0'*64],version='0.2.17')
+        self.assertEqual(self.discover(str(custom))['path'],str(custom.resolve()))
 
     def test_newer_selected_plugin_is_preserved(self):
         new=self.archive(self.root/'new-source.zip',1,version='0.2.17')

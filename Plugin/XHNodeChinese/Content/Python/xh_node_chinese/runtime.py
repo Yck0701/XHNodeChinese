@@ -9,7 +9,7 @@ import unreal
 from . import core
 from .hotkey import ForegroundHotkey
 
-RUNTIME_VERSION = '0.2.16'
+RUNTIME_VERSION = '0.2.17'
 DOCS_URL = 'https://365.kdocs.cn/l/cpi4ASG5Izsi?source=wiki'
 PLUGIN = Path(__file__).absolute().parents[3]
 SAVE = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir())) / 'XHNodeChinese'
@@ -42,6 +42,9 @@ _last_import_stamp = None
 _indexer = None
 _indexed = None
 _indexed_terms = {}
+_translation_view_pending = False
+_translation_queue_dirty = False
+_last_translation_refresh = 0.0
 
 
 def status_display(kind):
@@ -143,7 +146,7 @@ def refresh_language():
         raise RuntimeError('This UE build did not accept zh-Hans-CN')
 
 
-def rebuild(force=False):
+def rebuild(force=False, incremental_display=False):
     global _dictionary_stamp, _translator, _codex_resources_pending
     report = core.compile_dictionary(PLUGIN, catalogue(force), bilingual=state()['bilingual'])
     core.write_json(SAVE / 'report.json', report)
@@ -156,7 +159,8 @@ def rebuild(force=False):
     if state()['enabled']:
         refresh_language()
     if _bridge is not None:
-        _bridge.rebuild(PLUGIN, state()['enabled'], state()['bilingual'], supplemental_terms())
+        refresh = _bridge.refresh if incremental_display else _bridge.rebuild
+        refresh(PLUGIN, state()['enabled'], state()['bilingual'], supplemental_terms())
         _bridge.collect(state()['capture_untranslated'])
         _bridge.tick()
     from .auto_translate import Translator
@@ -391,8 +395,9 @@ def choose_translation(provider):
             active='codex' if session is codex_session() else session.state.get('provider')
             if provider!=active:
                 unreal.EditorDialog.show_message('翻译任务尚未结束','请先完成当前翻译，或选择“停止当前翻译接收”，再切换方式。',unreal.AppMsgType.OK)
-                return
+                return False
     state()['translation_provider']=provider;save_state();write_diagnostics()
+    return True
 
 
 def translate_selected(include_export=False,show_dialog=True):
@@ -401,6 +406,9 @@ def translate_selected(include_export=False,show_dialog=True):
     from . import multi_translate,clipboard
     try:
         session=external_session()
+        if provider=='api' and not (SAVE/'TranslationAPI.json').is_file():
+            configure_translation_api()
+            return False
         config=multi_translate.api_config(SAVE) if provider=='api' else None
         live_sync()
         from .bridge import dictionary
@@ -483,11 +491,21 @@ def show_index_status():
 
 
 def configure_translation_api(preset='deepseek'):
-    from .multi_translate import configure_api
-    import subprocess
-    path=configure_api(SAVE,preset)
-    subprocess.Popen(['notepad.exe',str(path)])
-    unreal.EditorDialog.show_message('配置翻译 API','填写 endpoint（完整接口地址）、model（模型或接入点 ID）、api_key 后保存。也可用 api_key_env 指定环境变量名称。\n已有配置会保留。选择“自配 API”后点击工具栏翻译按钮开始；API 可能收费。\n豆包网页账号不等于火山方舟 API 密钥。配置只存当前工程 Saved 目录，不包含在插件分发包中。',unreal.AppMsgType.OK)
+    from . import api_dialog
+    api_dialog.show(SAVE,preset)
+
+
+def poll_api_settings():
+    from . import api_dialog
+    for event in api_dialog.poll_events():
+        if event.get('save') != str(SAVE):
+            continue
+        if event['event']=='saved':
+            if choose_translation('api'):
+                register_menus()
+                unreal.log('[XHNodeChinese] API 设置已保存并启用；点击翻译按钮开始。正在运行的请求继续使用原设置。')
+        elif event['event']=='error':
+            unreal.log_warning('[XHNodeChinese] '+event['message'])
 
 
 def stop_translation():
@@ -625,6 +643,31 @@ def optimize_dictionary():
     return report
 
 
+def contribute_dictionary():
+    from . import dictionary_share, clipboard
+    try:
+        result=dictionary_share.prepare(PLUGIN,SAVE,catalogue=catalogue())
+        report=result['report']
+        count=report['added']
+        details=(f"可提交：{count} 条\n重复及冲突、排除原因详见审阅报告。\n"
+                 f"报告位置：{result['report_path']}\n\n")
+        os.startfile(str(Path(result['report_path']).parent))
+        if not result['archive']:
+            unreal.EditorDialog.show_message('暂无可新增的共享词条',details+'个人词库保持原样。仅已验证的引擎文本可投稿。',unreal.AppMsgType.OK)
+            return result
+        answer=unreal.EditorDialog.show_message('审阅后提交个人词库',details+
+            '即将打开公开的 GitHub 投稿页。请先检查 ZIP 中的译文，确认可公开共享，再将 ZIP 拖入投稿页并勾选授权。\n'
+            '提交后云端再次去重，审核通过后并入共享词库，其他用户可更新获取。\n\n打开投稿页？',unreal.AppMsgType.YES_NO)
+        if answer==unreal.AppReturnType.YES:
+            try:clipboard.copy(Path(result['body_path']).read_text(encoding='utf-8'))
+            except RuntimeError:pass
+            unreal.SystemLibrary.launch_url(result['issue_url'])
+        return result
+    except Exception as error:
+        unreal.EditorDialog.show_message('词库投稿未准备完成',str(error),unreal.AppMsgType.OK)
+        return None
+
+
 def diagnose():
     if _bridge is not None:
         _bridge.tick()
@@ -698,8 +741,8 @@ def register_menus():
         providers=menu.add_sub_menu('XHNodeChinese','Settings','TranslationProviders','翻译工具','选择豆包、DeepSeek、Codex 或 API')
         for provider,(label,url) in PROVIDERS.items():add(providers,'Provider','Provider_'+provider,label,f"choose_translation('{provider}')")
         for name,label,call in [('Files','打开当前任务文件夹','open_translation_files()'),('Stop','暂停接收译文','stop_translation()'),
-            ('CodexCopy','复制 Codex 请求路径','copy_codex_request()'),('CodexConfig','Codex 设置（可选）','configure_codex()'),('ApiDeepSeek','API 设置：DeepSeek',"configure_translation_api('deepseek')"),
-            ('ApiDoubao','API 设置：豆包',"configure_translation_api('doubao')"),('ApiCustom','API 设置：其他',"configure_translation_api('custom')")]:
+            ('CodexCopy','复制 Codex 请求路径','copy_codex_request()'),('CodexConfig','Codex 设置（可选）','configure_codex()'),
+            ('ApiSettings','API 设置窗口…','configure_translation_api()')]:
             add(providers,'Settings',name,label,call)
         history=providers.add_sub_menu('XHNodeChinese','Tasks','History','找回历史翻译任务','任务日期、进度与工具')
         for index,(path,info) in enumerate(translation_history()):
@@ -710,7 +753,8 @@ def register_menus():
         for name,label,call in [('Edit','编辑个人词典','edit_dictionary()'),('Long','编辑长文本翻译','edit_long_text()'),
             ('Scan','扫描未打开模块','scan_unopened()'),('Coverage','查看模块覆盖情况','show_index_status()'),
             ('PauseScan','暂停模块扫描','pause_module_index()'),
-            ('Optimize','整理重复词条','optimize_dictionary()')]:add(dictionaries,'Dictionary',name,label,call)
+            ('Optimize','整理重复词条','optimize_dictionary()'),
+            ('Contribute','提交个人词库到共享库…','contribute_dictionary()')]:add(dictionaries,'Dictionary',name,label,call)
         advanced=menu.add_sub_menu('XHNodeChinese','Settings','Advanced','高级选项','导出、双语和诊断')
         for name,label,call in [('Bilingual','中文／中英双语','toggle_bilingual()'),('Auto','开关本地译文复用','toggle_auto()'),
             ('Translate','立即复用本地译文','translate_current()'),('Live','打开实时待译词条','open_live()'),
@@ -733,6 +777,7 @@ def export_all():
 def tick(delta):
     global _last_check, _last_codex_check, _dictionary_stamp, _last_error, _last_slate, _live_error
     global _codex_resources_pending, _codex_last_batch, _indexed_terms
+    global _translation_view_pending, _translation_queue_dirty, _last_translation_refresh
     if _hotkey.pressed():
         toggle_enabled()
     now = time.monotonic()
@@ -752,35 +797,45 @@ def tick(delta):
     if now-_last_codex_check>=0.25:
         _last_codex_check=now
         try:
+            poll_api_settings()
             changes=[]
             for session in (codex_session(),external_session()):
-                try:changes.append(session.poll(max_batches=1))
+                try:changes.append(session.poll(max_batches=4))
                 except Exception as error:
                     session.state.update(phase='error',error=str(error));session.persist();changes.append(False)
             codex_changed,external_changed=changes
             if codex_changed or external_changed:
-                sync_long_text(apply_bridge=False)
-                if _bridge is not None:
-                    # Publish complete translations now; compiling every locres
-                    # after every small batch delays even the visible Slate text.
-                    _bridge.rebuild(PLUGIN,state()['enabled'],state()['bilingual'],supplemental_terms())
-                    _bridge.tick()
-                    _dictionary_stamp=dictionary_stamp()
-                    _codex_resources_pending=True
-                    _codex_last_batch=time.monotonic()
-                else:rebuild()
-                live_sync(capture=False,automatic=False)
+                _translation_view_pending=True
+                _translation_queue_dirty=True
+                _codex_resources_pending=True
+                _codex_last_batch=time.monotonic()
                 unreal.log('[XHNodeChinese] '+(external_session() if external_changed else codex_session()).display()['tooltip'])
         except Exception as error:
             codex_session().state.update(phase='error',error=str(error))
             codex_session().persist()
+    if _translation_view_pending and now-_last_translation_refresh>=0.6:
+        _last_translation_refresh=time.monotonic()
+        try:
+            sync_long_text(apply_bridge=False)
+            if _bridge is not None:
+                _bridge.refresh(PLUGIN,state()['enabled'],state()['bilingual'],supplemental_terms())
+                _bridge.tick()
+                _dictionary_stamp=dictionary_stamp()
+            else:rebuild()
+            _translation_view_pending=False
+        except Exception:
+            # Retry on the next slow dictionary cycle, not every painted frame.
+            _translation_view_pending=False
+            message=traceback.format_exc()
+            if message!=_last_error:unreal.log_error('[XHNodeChinese] 译文显示刷新未完成；保留已有显示。\n'+message)
+            _last_error=message
     # Native pre-tick scanning updates controls before paint at up to 20 Hz.
     if now - _last_check < 3:
         return
     _last_check = now
     try:
         stamp = dictionary_stamp()
-        if stamp != _dictionary_stamp:
+        if stamp != _dictionary_stamp and not _translation_view_pending:
             # Remember failed versions too; do not spam logs or repeatedly reload.
             _dictionary_stamp = stamp
             rebuild()
@@ -789,7 +844,7 @@ def tick(delta):
             # first, and flush after completion or a quiet interval.
             quiet=time.monotonic()-_codex_last_batch
             if quiet>=1 and (all(s.state['phase'] not in ('sending','waiting') for s in (codex_session(),external_session())) or quiet>=5):
-                rebuild()
+                rebuild(incremental_display=True)
         _last_error = None
     except Exception:
         message = traceback.format_exc()
@@ -797,10 +852,11 @@ def tick(delta):
             unreal.log_error('[XHNodeChinese] Dictionary not applied; previous resource retained.\n' + message)
             _last_error = message
     try:
-        if ((state()['capture_untranslated'] and state()['live_export'] and
+        if (_translation_queue_dirty or (state()['capture_untranslated'] and state()['live_export'] and
              (_bridge is None or _bridge.dll.XH_CurrentCount()>0 or
               (_last_live_report or {}).get('automatic',0)>=100)) or import_stamp()!=_last_import_stamp):
             live_sync(capture=state()['live_export'],automatic=None if state()['capture_untranslated'] else False)
+            _translation_queue_dirty=False
         _live_error = None
     except Exception as error:
         message = str(error)
@@ -854,5 +910,7 @@ def shutdown():
     if _bridge is not None:
         _bridge.shutdown()
     if _external is not None:_external.shutdown()
+    from . import api_dialog
+    api_dialog.close()
     from . import status_ui_029 as status_ui
     status_ui.unregister()

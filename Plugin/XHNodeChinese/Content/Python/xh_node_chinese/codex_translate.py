@@ -177,6 +177,7 @@ class Session:
         self.plugin=Path(plugin);self.save=Path(save);self.events=queue.Queue();self.worker=None
         self.path=self.save/status_name
         self._file_stamps={}
+        self._request_cache=None
         try:self.state=json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError,ValueError):self.state={'phase':'idle'}
         if self.state['phase']=='sending':self.state.update(phase='error',error='发送时插件已重载，请重试')
@@ -232,7 +233,6 @@ class Session:
 
     def poll(self, max_batches=None):
         changed=False
-        applied_batches=0
         while not self.events.empty():
             request_id,phase,error=self.events.get_nowait()
             if self.state['phase']=='sending' and request_id==self.state.get('request_id'):
@@ -256,7 +256,9 @@ class Session:
                     paths.append((entry.name,(stat.st_mtime_ns,stat.st_size)))
         except FileNotFoundError:return False
         paths.sort(key=lambda item:(item[0]=='response.json',item[0]))
-        request=None
+        request=None;original=None;prepared=[]
+        completed=set(self.state.get('processed_ids',[]))
+        reserved=set(completed);pending_error=None
         for name,stamp in paths:
             if self._file_stamps.get(name)==stamp:continue
             path=folder/name
@@ -266,47 +268,74 @@ class Session:
             accepted=self.state.get('accepted_files',{})
             if path.name in accepted:
                 if accepted[path.name]!=digest:
-                    self.state.update(phase='error',error='已导入的批次被修改，请勿覆盖：'+path.name);self.persist()
+                    pending_error='已导入的批次被修改，请勿覆盖：'+path.name
+                    self.state.update(phase='error',error=pending_error);self.persist()
                 self._file_stamps[path.name]=stamp
                 continue
             try:
-                if request is None:request=json.loads((folder/'request.json').read_text(encoding='utf-8'))
+                if request is None:
+                    source=folder/'request.json'
+                    identity=(str(source),core.file_stamp(source))
+                    if self._request_cache is not None and self._request_cache[0]==identity:
+                        request,original=self._request_cache[1:]
+                    else:
+                        candidate=json.loads(source.read_text(encoding='utf-8'))
+                        identities={i['id']:i for i in candidate['items']}
+                        if len(identities)!=len(candidate['items']) or candidate['request_id']!=self.state['request_id']:
+                            raise ValueError('翻译请求 ID 或词条 ID 无效，请恢复原请求文件')
+                        request,original=candidate,identities
+                        self._request_cache=(identity,request,original)
                 response=json.loads(payload.decode('utf-8-sig'))
-                completed=set(self.state.get('processed_ids',[]))
+                if not isinstance(response,dict):raise ValueError('译文必须是 JSON 对象')
                 if path.name=='response.json':
-                    if completed:raise ValueError('已有分批结果，请只输出尚未完成的独立批次，不再输出全量 response.json')
+                    if reserved:raise ValueError('已有分批结果，请只输出尚未完成的独立批次，不再输出全量 response.json')
                     subset=request
                 else:
                     if request.get('protocol',1)<2:raise ValueError('此旧请求不支持分批结果，请写入完整 response.json')
                     ids=[i.get('id') for i in response.get('translations',[])+response.get('skipped',[])]
-                    original={i['id']:i for i in request['items']}
-                    if not ids or len(ids)!=len(set(ids)) or any(i not in original or i in completed for i in ids):
+                    if not ids or len(ids)!=len(set(ids)) or any(i not in original or i in reserved for i in ids):
                         raise ValueError('批次包含空结果、未知词条、重复词条或已导入的词条')
                     subset=dict(request,items=[original[i] for i in ids])
-                result=apply_response(self.plugin,self.save,subset,response)
-                completed.update(i['id'] for i in subset['items'])
-                aggregate=self.state.get('result',{'terms':0,'long_texts':0,'preserved':0,'skipped':[]})
-                aggregate={k:aggregate[k]+result[k] for k in aggregate}
-                accepted=dict(accepted,**{path.name:digest})
-                done=len(completed)==len(request['items'])
-                self.state.update(phase='done' if done else 'waiting',result=aggregate,error=None,
-                                  completed=len(completed),processed_ids=sorted(completed),accepted_files=accepted,
-                                  first_applied_at=self.state.get('first_applied_at',time.time()))
-                if done:self.state['completed_at']=time.time()
-                self.persist()
-                receipt=dict(aggregate,request_id=request['request_id'],complete=done,completed=len(completed),
-                             total=len(request['items']),batches=len(accepted))
-                core.write_json(folder/'applied.json',receipt)
-                self._file_stamps[path.name]=stamp;changed=True
-                applied_batches+=1
+                validate(subset,response)
+                prepared.append((path.name,stamp,digest,subset,response))
+                reserved.update(i['id'] for i in subset['items'])
             except Exception as error:
-                self.state.update(phase='error',error=str(error));self.persist()
+                pending_error=str(error)
+                self.state.update(phase='error',error=pending_error);self.persist()
                 # Editing conflicts may resolve without changing the response file.
                 if isinstance(error,(ValueError,TypeError,KeyError)):
                     self._file_stamps[path.name]=stamp
-            if self.state['phase']=='done':break
-            if max_batches is not None and applied_batches>=max_batches:break
-        return changed
+            if max_batches is not None and len(prepared)>=max_batches:break
+        if not prepared:return False
+        # Keep independent file IDs/hashes while merging large CSV files once.
+        merged=dict(request,items=[i for _,_,_,subset,_ in prepared for i in subset['items']])
+        response={'request_id':request['request_id'],
+                  'translations':[i for *_,data in prepared for i in data.get('translations',[])],
+                  'skipped':[i for *_,data in prepared for i in data.get('skipped',[])]}
+        started=time.perf_counter()
+        try:
+            result=apply_response(self.plugin,self.save,merged,response)
+        except Exception as error:
+            self.state.update(phase='error',error=str(error));self.persist()
+            return False
+        completed.update(i['id'] for i in merged['items'])
+        aggregate=self.state.get('result',{'terms':0,'long_texts':0,'preserved':0,'skipped':[]})
+        aggregate={k:aggregate[k]+result[k] for k in aggregate}
+        accepted=dict(self.state.get('accepted_files',{}))
+        accepted.update({name:digest for name,_,digest,_,_ in prepared})
+        done=len(completed)==len(request['items'])
+        self.state.update(phase='done' if done else ('error' if pending_error else 'waiting'),
+            result=aggregate,error=pending_error,completed=len(completed),processed_ids=sorted(completed),
+            accepted_files=accepted,first_applied_at=self.state.get('first_applied_at',time.time()),
+            last_import_ms=round((time.perf_counter()-started)*1000,2),
+            last_import_files=len(prepared),last_import_entries=len(merged['items']))
+        if done:self.state['completed_at']=time.time()
+        self.persist()
+        receipt=dict(aggregate,request_id=request['request_id'],complete=done,completed=len(completed),
+                     total=len(request['items']),batches=len(accepted))
+        core.write_json(folder/'applied.json',receipt)
+        for name,stamp,_,_,_ in prepared:self._file_stamps[name]=stamp
+        return True
 
     def cancel(self):
         # Codex may still finish; cancelling only stops this plugin applying it.
