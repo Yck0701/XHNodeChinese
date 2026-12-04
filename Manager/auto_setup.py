@@ -26,6 +26,11 @@ def source_info(path):
         config = json.loads(z.read(prefix + 'Tools/build-config.json'))
         if config.get('compiler_selection') != 'ubt_response_file':
             raise ValueError('源码包未包含自动编译器适配，请使用新版授权源码包。')
+        revision = config.get('source_revision', 0)
+        if not isinstance(revision, int) or revision < 0:
+            raise ValueError('源码修订号无效。')
+        if revision >= 4 and prefix+'Tools/ubt_configuration.py' not in names:
+            raise ValueError('源码包缺少预编译 UBT 适配工具，请重新下载。')
         descriptor = json.loads(z.read(prefix + 'XHNodeChinese.uplugin'))
         # Read header requirements as data. Never import/execute code from a ZIP while detecting.
         tree = ast.parse(z.read(prefix + 'Tools/build_bridge.py').decode('utf-8-sig'))
@@ -38,17 +43,45 @@ def source_info(path):
                     headers = [str(core.safe_relative(v)) for v in value if isinstance(v, str)]
         if not headers:
             raise ValueError('源码包缺少可检查的 SDK 头文件要求。')
-    return dict(path=str(path.resolve()), version=descriptor['VersionName'], headers=headers)
+    return dict(path=str(path.resolve()), version=descriptor['VersionName'], headers=headers, source_revision=revision)
+
+
+def bundled_source(base):
+    """Only trust a local source archive after checking its bundled manifest hash."""
+    try:
+        folder=Path(base)/'release'
+        item=core.json_read(folder/'manifest.json')['source']
+        name=item['url']
+        if not isinstance(name,str) or '/' in name or '\\' in name or ':' in name:return None
+        path=folder/name
+        if core.digest(path)!=item['sha256']:return None
+        info=source_info(path)
+        if info['version']!=item['version']:return None
+        return info,item
+    except (OSError,ValueError,KeyError,TypeError,zipfile.BadZipFile):return None
 
 
 def discover_source(saved, base, state, output):
-    candidates = [Path(saved)] if saved else []
+    bundled=bundled_source(base)
+    if saved:
+        try:
+            info=source_info(saved)
+            # Upgrade only explicitly listed, unmodified old distributions.
+            # A user's custom archive or deliberately selected newer version wins.
+            if (bundled and bundled[0]['version']==info['version'] and
+                bundled[0]['source_revision']>info['source_revision'] and
+                core.digest(saved) in bundled[1].get('replaces_sha256',[])):
+                return bundled[0]
+            return info
+        except (OSError,ValueError,KeyError,zipfile.BadZipFile):pass
+    candidates = []
     for folder in (Path(state)/'source-packages', Path(state)/'authorized-source', Path(base)/'source-packages', Path(base), Path(output)):
         candidates.extend(sorted(folder.glob('*source*.zip'), key=lambda p:p.stat().st_mtime, reverse=True)[:20])
+    found=[bundled[0]] if bundled else []
     for path in candidates:
-        try: return source_info(path)
+        try: found.append(source_info(path))
         except (OSError, ValueError, KeyError, zipfile.BadZipFile): pass
-    return None
+    return max(found,key=lambda info:(core.version_tuple(info['version']),info['source_revision']),default=None)
 
 
 def remember_source(path, state):

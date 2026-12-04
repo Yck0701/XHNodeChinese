@@ -161,5 +161,33 @@ class BuildProcessTests(unittest.TestCase):
             self.assertIn('自动适配并安装',str(error.exception));self.assertIn('退出码 8',str(error.exception))
             self.assertIn('SwarmInterface',path.read_text(encoding='utf-8'))
 
+    def test_cet_failure_is_actionable_and_saved_when_ui_output_is_limited(self):
+        messages=("Your Windows doesn't fully support CET. Please install all available Windows updates.",
+                  'YOUR WINDOWS DOESN\u2019T FULLY SUPPORT CET.',
+                  'Your Windows doesn\u2018t fully support CET.')
+        for message in messages:
+            with self.subTest(message=message),tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/'build.log';logs=[]
+                code='print("noise");print('+repr(message)+');raise SystemExit(9)'
+                with self.assertRaisesRegex(RuntimeError,'Windows.*\\.NET.*CET') as error:
+                    build_process.run([sys.executable,'-c',code],tmp,logs.append,path,display_limit=0)
+                detail=str(error.exception)
+                for expected in ('Windows 更新','重启','文件指纹完全一致','预编译插件包','退出码 9',str(path)):
+                    self.assertIn(expected,detail)
+                for unwanted in ('NetFxSDK','重装','关闭保护'):
+                    self.assertNotIn(unwanted,detail)
+                saved=path.read_text(encoding='utf-8')
+                self.assertIn(message,saved);self.assertIn(detail,saved)
+                self.assertIn(detail,logs)
+
+    def test_cet_text_in_successful_output_does_not_report_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'build.log';logs=[]
+            code='print("Your Windows doesn\\\'t fully support CET.")'
+            build_process.run([sys.executable,'-c',code],tmp,logs.append,path,display_limit=0)
+            self.assertTrue(any('本阶段完成' in line for line in logs))
+            self.assertNotIn('当前 Windows 与引擎内置 .NET',path.read_text(encoding='utf-8'))
+            self.assertNotIn('编译子进程退出码',path.read_text(encoding='utf-8'))
+
 
 if __name__=='__main__':unittest.main()

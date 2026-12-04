@@ -1,0 +1,30 @@
+{
+  "manager_version": "1.0.19",
+  "plugin_version": "0.2.16",
+  "source_revision": 4,
+  "tests": {
+    "manager": 175,
+    "compiler_tools": 16,
+    "total": 191,
+    "passed": true
+  },
+  "local_native_compile": {
+    "passed": true,
+    "components": 2,
+    "dotnet": "10",
+    "component_hashes_valid": true
+  },
+  "remote_pc_tested": false,
+  "reused_plugin_packages": [
+    {
+      "filename": "XHNodeChinese-0.2.16-UE5.8.3-a02926421132.zip",
+      "sha256": "9419efb15ce2cce4dd58044e3b509b55ff980c0968013c530c35d67e6bd60b6e"
+    },
+    {
+      "filename": "XHNodeChinese-0.2.16-UE5.8.3-b2f6ec440400.zip",
+      "sha256": "162d39629b3e49c0c7d0099425502b8391cb8ab4906d634d95708e0bc285834b"
+    }
+  ],
+  "reused_shared_version": "2026.10.12.3",
+  "limitations": "No remote-PC reproduction, clean-machine installation, or universal compatibility claim."
+}

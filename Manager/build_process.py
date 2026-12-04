@@ -50,13 +50,21 @@ def run(args,cwd,log,log_path,cancel=None,timeout=1200,idle_timeout=300,heartbea
                     if line is None:eof=True
                     else:
                         last_output=time.monotonic();decoded=line.decode('utf-8',errors='replace').rstrip();emit(decoded)
-                        if 'could not find netfxsdk install dir' in decoded.lower():
+                        normalized=decoded.casefold().replace('\u2019',"'").replace('\u2018',"'")
+                        if "your windows doesn't fully support cet" in normalized:
+                            failure_hint=('当前 Windows 与引擎内置 .NET 的 CET 支持不兼容，构建工具尚未能正常运行。'
+                                          '\n处理方式：完成 Windows 更新并重启电脑后重试；或在管理器中检查版本，'
+                                          '使用与该引擎文件指纹完全一致的预编译插件包。')
+                        elif not failure_hint and 'could not find netfxsdk install dir' in normalized:
                             failure_hint='缺少 .NET Framework SDK（NetFxSDK）。请点击“自动适配并安装”，工具会补齐微软开发包后重新编译。'
                 except queue.Empty:pass
                 if eof and process.poll() is not None:break
                 if now-last_heartbeat>=heartbeat:
                     emit('编译进行中 · 已用 '+str(int(now-started))+' 秒 · 最近输出 '+str(int(now-last_output))+' 秒前',True);last_heartbeat=now
-            if process.returncode:raise RuntimeError((failure_hint+'\n' if failure_hint else '')+'编译子进程退出码 '+str(process.returncode)+'；日志：'+str(path))
+            if process.returncode:
+                failure=(failure_hint+'\n' if failure_hint else '')+'编译子进程退出码 '+str(process.returncode)+'；日志：'+str(path)
+                emit(failure,True)
+                raise RuntimeError(failure)
             emit('本阶段完成，用时 '+format(time.monotonic()-started,'.1f')+' 秒。',True)
         except BaseException:
             stop_tree(process)
