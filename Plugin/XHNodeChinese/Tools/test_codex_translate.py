@@ -61,6 +61,15 @@ class CodexTests(unittest.TestCase):
         again=ct.apply_response(self.plugin,self.save,req,resp)
         self.assertEqual((again['terms'],again['long_texts']),(0,0))
 
+    def test_validation_reports_which_translation_rule_failed(self):
+        req={'request_id':'test','items':[{'id':'17','kind':'term','source':'Node Label'}]}
+        unchanged={'request_id':'test','translations':[{'id':'17','translation':'Node Label'}],'skipped':[]}
+        with self.assertRaisesRegex(ValueError,r'17.*中文.*API'):
+            ct.validate(req,unchanged)
+        too_long={'request_id':'test','translations':[{'id':'17','translation':'中'*16001}],'skipped':[]}
+        with self.assertRaisesRegex(ValueError,r'17.*超长.*16001.*16000'):
+            ct.validate(req,too_long)
+
     def test_invalid_or_incomplete_response_is_atomic(self):
         req=self.request();before=self.user.read_bytes();long_before=(self.save/'LongText.csv').read_bytes()
         for damage in ('missing','unknown','duplicate','placeholder','request_id'):

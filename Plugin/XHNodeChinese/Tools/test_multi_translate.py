@@ -118,6 +118,154 @@ class TranslationTests(unittest.TestCase):
         self.assertFalse(s.poll());self.assertEqual(s.state['phase'],'cancelled')
         self.assertEqual(list(Path(s.state['folder']).glob('response-*.json')),[])
 
+    def test_http_partial_translation_survives_restart_and_retries_only_failed_id(self):
+        s=self.session('api');config=self.config();config['concurrency']=1
+        first=s.current_batch()[1]['items'][0]
+        submitted=[]
+        def receive(req, timeout):
+            batch=json.loads(json.loads(req.data)['messages'][1]['content'])
+            submitted.extend(i['id'] for i in batch['items'])
+            data=self.response(batch)
+            if batch['items'][0]['id']==first['id']:
+                data['translations'][0]['translation']='untranslated-private-answer'
+            class Reply:
+                def __enter__(inner):return inner
+                def __exit__(inner,*args):pass
+                def read(inner,n):return json.dumps({'choices':[{'message':{'content':json.dumps(data)}}]}).encode()
+            return Reply()
+        with patch.object(mt.http,'build_opener') as opener:
+            opener.return_value.open.side_effect=receive
+            s.start_api(config);s.worker.join(3)
+        self.assertEqual(submitted,['1','2','3'])
+        self.assertTrue(s.poll())
+        self.assertEqual(s.state['processed_ids'],['2','3'])
+        self.assertIn('中文',s.display()['tooltip'])
+        self.assertIn('1',s.display()['label'])
+        self.assertFalse(any(b'untranslated-private-answer' in f.read_bytes() for f in self.save.rglob('*.json')))
+        folder=Path(s.state['folder'])
+        before=(folder/'response-0001.json').read_bytes()
+        self.assertFalse(json.loads((folder/'applied.json').read_text(encoding='utf-8'))['complete'])
+        resumed=mt.Session(self.plugin,self.save);calls=[]
+        def fix(config,batch):
+            calls.extend(i['id'] for i in batch['items'])
+            return self.response(batch)
+        resumed.start_api(config,fix);resumed.worker.join(3)
+        self.assertEqual(calls,['1'])
+        self.assertTrue(resumed.poll());self.assertEqual(resumed.state['phase'],'done')
+        self.assertEqual(before,(folder/'response-0001.json').read_bytes())
+        self.assertEqual(len(core.load_dictionary(self.user)),2)
+        self.assertTrue(json.loads((folder/'applied.json').read_text(encoding='utf-8'))['complete'])
+
+    def test_unchanged_product_name_is_preserved_without_accepting_english_labels(self):
+        s=self.session('api');folder=Path(s.state['folder'])
+        req=json.loads((folder/'request.json').read_text(encoding='utf-8'))
+        req['items'][0]['source']='Codex'
+        core.write_json(folder/'request.json',req)
+        def service(config,batch):
+            result=self.response(batch)
+            if batch['items'][0]['id']=='1':result['translations'][0]['translation']='Codex'
+            return result
+        s.start_api(self.config(),service);s.worker.join(3);s.poll()
+        self.assertEqual(s.state['phase'],'done')
+        self.assertEqual([item['source'] for item in s.state['result']['skipped']],['Codex'])
+        self.assertNotIn('Codex',self.user.read_text(encoding='utf-8-sig'))
+        self.assertIn('保留原文',s.display()['tooltip'])
+
+    def test_mixed_api_result_does_not_import_damaged_rows_or_bypass_identity_guards(self):
+        batch={'request_id':'current','items':[{'id':str(k),'kind':'term','source':src}
+            for k,src in enumerate(('Size','Label','Velocity','Use {Value}','Weight 2','Missing','Range','Mode'),1)]}
+        answer={'request_id':'current','translations':[{'id':str(k),'translation':v}
+            for k,v in enumerate(('尺寸','Label','中'*16001,'使用','权重','','范围'),1)],'skipped':[]}
+        valid,issues=mt.prepare_api_result(batch,answer)
+        self.assertEqual([i['id'] for i in valid['translations']],['1','7'])
+        self.assertEqual(set(issues),{'2','3','4','5','6','8'})
+        self.assertIn('16001',issues['3'])
+        self.assertEqual(valid['skipped'],[])
+        for bad in (dict(answer,request_id='other'),dict(answer,skipped=[{'id':'7','reason':'重复'}]),
+                    dict(answer,translations=answer['translations']+[{'id':'77','translation':'未知'}])):
+            with self.assertRaises(ValueError):mt.prepare_api_result(batch,bad)
+
+    def test_no_valid_row_stops_calls_and_keeps_all_items_pending(self):
+        s=self.session('api');calls=[]
+        def invalid(config,batch):
+            calls.append(batch)
+            return dict(self.response(batch),translations=[dict(id=i['id'],translation=i['source']) for i in batch['items']])
+        s.start_api(dict(self.config(),concurrency=1),invalid);s.worker.join(3);s.poll()
+        self.assertEqual(len(calls),1)
+        self.assertEqual(s.state['phase'],'error');self.assertEqual(s.state['completed'],0)
+        self.assertIn('中文',s.display()['tooltip'])
+        self.assertFalse(list(Path(s.state['folder']).glob('response-*.json')))
+
+    def test_unimported_partial_response_is_never_rebilled_after_restart(self):
+        s=self.session('api');config=self.config();folder=Path(s.state['folder'])
+        first=self.response(s.current_batch()[1]);first['translations']=first['translations'][1:]
+        core.write_json(folder/'response-0001.json',first)
+        user_copy=(folder/'response-0001.json').read_bytes()
+        restarted=mt.Session(self.plugin,self.save);calls=[]
+        def send(config,batch):
+            calls.extend(i['id'] for i in batch['items'])
+            return self.response(batch)
+        restarted.start_api(dict(config,concurrency=1),send);restarted.worker.join(3)
+        self.assertEqual(calls,['1','3'])
+        restarted.poll()
+        self.assertEqual(restarted.state['phase'],'done')
+        self.assertEqual((folder/'response-0001.json').read_bytes(),user_copy)
+
+    def test_new_api_task_omits_standalone_names_but_keeps_similar_labels(self):
+        core.atomic_write(self.save/'Live.csv',append_pairs(b'Key,Value\n',
+            {'Codex':'','Particles.Age':'','GPU':'','GPU Emitter':'','Zero':'','Niagara System':''}))
+        s=self.session('api')
+        self.assertEqual({i['source'] for i in s.current_batch()[1]['items']},
+                         {'GPU Emitter','Zero','Niagara System'})
+
+    def test_restart_with_partial_file_prompts_resume_instead_of_waiting_forever(self):
+        s=self.session('api');folder=Path(s.state['folder'])
+        partial=self.response(s.current_batch()[1])
+        partial['translations']=partial['translations'][:1]
+        core.write_json(folder/'response-0001.json',partial)
+        restarted=mt.Session(self.plugin,self.save)
+        self.assertTrue(restarted.poll())
+        self.assertEqual(restarted.state['completed'],1)
+        self.assertEqual(restarted.state['phase'],'error')
+        self.assertIn('继续',restarted.display()['tooltip'])
+
+    def test_single_invalid_unicode_row_does_not_break_utf8_publication(self):
+        batch={'request_id':'current','items':[{'id':str(k),'kind':'term','source':src}
+            for k,src in enumerate(('Size','Direction','Mode'),1)]}
+        answer={'request_id':'current','translations':[{'id':'1','translation':'尺寸'},
+            {'id':'2','translation':'方向\ud800'}],'skipped':[{'id':'3','reason':'原文\udfff'}]}
+        valid,issues=mt.prepare_api_result(batch,answer)
+        self.assertEqual(set(issues),{'2','3'})
+        self.assertEqual([row['id'] for row in valid['translations']],['1'])
+        json.dumps(valid,ensure_ascii=False).encode('utf-8')
+
+    def test_saved_api_response_cannot_bypass_path_and_number_guards_on_poll(self):
+        s=self.session('api');folder=Path(s.state['folder'])
+        data={'request_id':s.state['request_id'],'translations':[{'id':'3','translation':'使用 {Value} 更新粒子'}],'skipped':[]}
+        core.write_json(folder/'response-0002.json',data)
+        self.assertFalse(s.poll())
+        self.assertEqual(s.state['completed'],0)
+        self.assertEqual(s.state['phase'],'error')
+
+    def test_resume_can_finish_without_another_call_if_personal_edit_resolved_rejection(self):
+        s=self.session('api');batch=s.current_batch()[1]
+        def mixed(config,batch):
+            data=self.response(batch)
+            if batch['items'][0]['kind']=='term':data['translations'][0]['translation']='English'
+            return data
+        s.start_api(self.config(),mixed);s.worker.join(3);s.poll()
+        self.assertEqual(s.state['completed'],2)
+        source=batch['items'][0]['source']
+        personal.update(self.plugin,self.save,{source:'手动补译'})
+        calls=[]
+        self.assertTrue(s.prepare({source:'手动补译'},'api'))
+        s.start_api(self.config(),lambda config,batch:calls.append(batch))
+        s.worker.join(3);s.poll()
+        self.assertEqual(calls,[])
+        self.assertEqual(s.state['phase'],'done')
+        self.assertEqual(s.state['result']['preserved'],1)
+        self.assertFalse(s.state.get('api_rejected'))
+
     def test_http_payload_and_error_does_not_log_server_body(self):
         s=self.session('api');batch=s.current_batch()[1];config=self.config()
         class Response:

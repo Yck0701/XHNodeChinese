@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import threading
 import time
 import uuid
@@ -12,12 +13,15 @@ from . import core
 
 class ApiPipeline:
     def __init__(self, config, batches, folder, processed, accepted, stopped,
-                 transport, validate, errors, max_pending=8):
+                 transport, validate, errors, max_pending=8, prepare_result=None):
         self.config = config
         self.batches = batches
         self.folder = Path(folder)
         self.processed = set(processed)
         self.accepted = set(accepted)
+        self.initial_accepted = frozenset(accepted)
+        self.prepare_result = prepare_result
+        self.issues = queue.Queue()
         self.stopped = stopped
         self.transport, self.validate, self.errors = transport, validate, errors
         self.concurrency = max(1, min(4, int(config.get('concurrency', 2))))
@@ -103,19 +107,44 @@ class ApiPipeline:
         finally:
             temporary.unlink(missing_ok=True)
 
+    def _pending_jobs(self):
+        # A paid reply may be on disk but not imported yet. A partial reply and
+        # its later corrections use independent files. Reserve by ID, not filename.
+        originals = {i['id']:i for b in self.batches for i in b['items']}
+        reserved = set(self.processed)
+        used = set(self.initial_accepted)
+        for path in sorted(self.folder.glob('response*.json')):
+            if not (path.name=='response.json' or re.fullmatch(r'response-\d{4,}\.json',path.name)):
+                continue
+            if path.name in self.initial_accepted:continue
+            data = json.loads(path.read_text(encoding='utf-8-sig'))
+            ids = [i['id'] for i in data['translations']+data['skipped']]
+            if not ids or any(i in reserved or i not in originals for i in ids) or len(set(ids))!=len(ids):
+                raise ValueError('已有译文含未知或重复编号，请检查任务文件夹。')
+            if path.name=='response.json' and len(ids)!=len(originals):
+                raise ValueError('已有全量译文不完整，请检查任务文件夹。')
+            self.validate(dict(self.batches[0],items=[originals[i] for i in ids]), data)
+            reserved.update(ids)
+            used.add(path.name)
+            self._ready(path.name, reused=True)
+        jobs = deque()
+        extra = len(self.batches)
+        for number,batch in enumerate(self.batches,1):
+            remaining = [i for i in batch['items'] if i['id'] not in reserved]
+            if not remaining:continue
+            name = f'response-{number:04d}.json'
+            while name in used:
+                extra += 1
+                name = f'response-{extra:04d}.json'
+            used.add(name)
+            jobs.append((self.folder/name,dict(batch,items=remaining)))
+        return jobs
+
     def run(self):
         # Only this coordinator writes response files. HTTP threads return data;
         # they never touch Session.state or any Unreal object/dictionary.
-        jobs = deque()
         try:
-            for number, batch in enumerate(self.batches, 1):
-                remaining = [i for i in batch['items'] if i['id'] not in self.processed]
-                if not remaining:
-                    continue
-                batch = dict(batch, items=remaining)
-                target = self.folder / f'response-{number:04d}.json'
-                if not self._existing(target, batch):
-                    jobs.append((target, batch))
+            jobs = self._pending_jobs()
         except Exception as error:
             if not self.stopped.is_set():
                 self._fail(error)
@@ -125,7 +154,17 @@ class ApiPipeline:
 
         def fetch(target, batch):
             try:
-                data = self.validate(batch, self.transport(self.config, batch))
+                data = self.transport(self.config, batch)
+                if self.prepare_result:
+                    data,issues = self.prepare_result(batch,data)
+                    if issues:
+                        self.issues.put(issues)
+                        valid = [i for i in batch['items'] if i['id'] not in issues]
+                        if not valid:
+                            raise ValueError('本批没有可用译文。'+next(iter(issues.values()))+
+                                             ' 已暂停，请检查模型后手动继续。')
+                        batch = dict(batch,items=valid)
+                data = self.validate(batch,data)
                 results.put((target, batch, data, None))
             except Exception as error:
                 # Mark the failure before waking the coordinator, so a ready

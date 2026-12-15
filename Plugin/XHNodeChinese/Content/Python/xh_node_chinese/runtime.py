@@ -9,7 +9,7 @@ import unreal
 from . import core
 from .hotkey import ForegroundHotkey
 
-RUNTIME_VERSION = '0.2.17'
+RUNTIME_VERSION = '0.2.18'
 DOCS_URL = 'https://365.kdocs.cn/l/cpi4ASG5Izsi?source=wiki'
 PLUGIN = Path(__file__).absolute().parents[3]
 SAVE = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir())) / 'XHNodeChinese'
@@ -459,11 +459,26 @@ def show_translation_progress():
     if current: message+=f"\n当前第 {current[0]} 批，剩余 {len(current[1]['items'])} 条"
     if info.get('error'):message+='\n'+str(info['error'])
     folder=Path(info['folder']) if info.get('folder') else None
+    rejected=info.get('api_rejected',{})
+    if folder and rejected:
+        req=json.loads((folder/'request.json').read_text(encoding='utf-8-sig'))
+        message+=f'\n需补译 {len(rejected)} 条。可手动填写个人词典或长文本，再点击继续。'
+        pending=(i for i in req['items'] if i['id'] in rejected)
+        for _,item in zip(range(3),pending):
+            message+='\n'+item['source'][:48]+'  ·  '+rejected[item['id']]
+    skipped=info.get('result',{}).get('skipped',[])
+    if skipped:
+        message+=f'\n保留原文 {len(skipped)} 条'
+        for row in skipped[:3]:message+='\n'+row['source'][:48]+'  ·  '+row['reason'][:90]
     if folder and (folder/'ImportReport.json').exists():
         report=json.loads((folder/'ImportReport.json').read_text(encoding='utf-8'))
         message+='\n最近导入：'+str(report.get('error') or f"接收 {report.get('accepted',0)} 条，剩余 {report.get('remaining',0)} 条")
         for row in report.get('rejected',[])[:3]:message+='\n'+row['source'][:40]+'：'+row['reason']
-    message+='\n\n关闭编辑器也会保存进度。点击“开始／继续翻译”接着翻，不必找旧回答。\n任务文件夹保留每次复制的回答、请求和导入报告。'
+    if info.get('provider')=='api':
+        if info['phase']!='done':
+            message+='\n\n进度已保存。点击继续只补未处理项，发给服务商的请求可能计费。'
+    else:
+        message+='\n\n关闭编辑器也会保存进度。点击“开始／继续翻译”接着翻，不必找旧回答。\n任务文件夹保留每次复制的回答、请求和导入报告。'
     unreal.EditorDialog.show_message('翻译任务进度',message,unreal.AppMsgType.OK)
 
 

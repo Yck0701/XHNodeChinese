@@ -56,8 +56,11 @@ def validate(request, response):
         source=original[key]['source']
         if not isinstance(value,str) or not value.strip() or '\0' in value:
             raise ValueError('译文为空或包含非法字符')
-        if len(value)>max(16000,len(source)*8) or not re.search('[\u3400-\u9fff]',value):
-            raise ValueError('译文长度异常或缺少中文')
+        limit=max(16000,len(source)*8)
+        if len(value)>limit:
+            raise ValueError(f'编号 {key} 的译文超长，共 {len(value)} 字符，上限 {limit}。请检查回答是否包含额外说明。')
+        if not re.search('[\u3400-\u9fff]',value):
+            raise ValueError(f'编号 {key} 的译文没有中文。请补上中文译文，使用 API 时请检查模型设置。')
         if core.placeholders(source)!=core.placeholders(value):raise ValueError('译文占位符不匹配：'+source[:80])
         pairs[original[key]['kind']][source]=value
         seen.add(key)
@@ -296,7 +299,10 @@ class Session:
                     if not ids or len(ids)!=len(set(ids)) or any(i not in original or i in reserved for i in ids):
                         raise ValueError('批次包含空结果、未知词条、重复词条或已导入的词条')
                     subset=dict(request,items=[original[i] for i in ids])
-                validate(subset,response)
+                if self.state.get('provider')=='api':
+                    from .multi_translate import validate_batch
+                    validate_batch(subset,response)
+                else:validate(subset,response)
                 prepared.append((path.name,stamp,digest,subset,response))
                 reserved.update(i['id'] for i in subset['items'])
             except Exception as error:
