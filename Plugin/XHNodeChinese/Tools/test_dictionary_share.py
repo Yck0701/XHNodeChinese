@@ -61,7 +61,8 @@ class ShareTests(unittest.TestCase):
         shared = self.plugin / 'Dictionaries/Shared.csv'
         shared.write_bytes(ds.encode_rows([row('Spawn Rate', '生成速率')]))
         before = {p: p.read_bytes() for p in (self.user, self.long, shared)}
-        with patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')):
+        with patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')), \
+                patch.object(ds, 'load_source_index', return_value=self.allowed):
             prepared = ds.prepare(self.plugin, self.save, catalogue=self.catalogue)
         self.assertTrue(Path(prepared['archive']).is_relative_to(self.save))
         self.assertFalse(prepared['report']['uploaded'])
@@ -105,6 +106,76 @@ class ShareTests(unittest.TestCase):
         self.assertEqual(prepared['report']['duplicates'], 1)
         self.assertTrue(Path(prepared['report_path']).is_file())
 
+    def test_packaged_index_matches_niagara_labels_without_authorizing_custom_scope(self):
+        dynamic = row('Random Range Vector 2D', '随机范围向量 2D')
+        parameter = row('SpawnRemainder', '生成余量')
+        scoped = dict(dynamic, Namespace='PrivateExtension', Key='PrivateKey')
+        unknown = row('Unknown project label', '私人标签')
+        self.user.write_bytes(ds.encode_rows([dynamic, parameter, unknown, scoped,
+            row('Stop', '路径 /Game/Private/Secret'), row('Empty', ''), dynamic]))
+        self.long.write_bytes(ds.encode_rows([row(LONG, LONG_ZH)]))
+        before = [path.read_bytes() for path in (self.user, self.long)]
+        prepared = ds.prepare(self.plugin, self.save)
+        report = prepared['report']
+        self.assertEqual(report['local_new'], 5)
+        self.assertEqual(report['added'], 2)
+        self.assertEqual(report['pending_verification'], 3)
+        self.assertEqual(report['personal_duplicate_rows'], 1)
+        self.assertEqual(report['excluded'], {'unverified_engine_source': 3,
+                                             'project_or_personal_path': 1, 'empty': 1})
+        self.assertEqual(report['pending_records'], {'User.csv': [3, 4], 'LongText.csv': [1]})
+        expected = ds.make_allowlist(shared=[dynamic, parameter])
+        self.assertEqual(ds.validate_bundle(prepared['archive'], expected)[0], [dynamic, parameter])
+        self.assertEqual(before, [path.read_bytes() for path in (self.user, self.long)])
+        preview = Path(prepared['preview_path']).read_text(encoding='utf-8-sig')
+        self.assertIn('Random Range Vector 2D', preview)
+        for private in ('Unknown project label', 'PrivateExtension', '私人标签', '/Game/', LONG):
+            for key in ('report_path', 'preview_path', 'body_path'):
+                self.assertNotIn(private, Path(prepared[key]).read_text(encoding='utf-8-sig'))
+
+    def test_unverified_only_shows_local_new_without_a_public_bundle(self):
+        self.user.write_bytes(ds.encode_rows([row('Unknown project label', '项目标签')]))
+        prepared = ds.prepare(self.plugin, self.save)
+        self.assertIsNone(prepared['archive'])
+        self.assertIsNone(prepared['issue_url'])
+        summary = ds.review_summary(prepared['report'])
+        for text in ('本地新增 1 条', '可提交 0 条', '来源待核实 1 条'):
+            self.assertIn(text, summary)
+        self.assertNotIn('暂无新增', summary)
+
+    def test_compare_existing_before_requiring_public_source(self):
+        existing = row('Only in older local dictionary', '本地已有')
+        updated = row('Other installed label', '本地新译文')
+        self.user.write_bytes(ds.encode_rows([existing, updated]))
+        prepared = ds.prepare(self.plugin, self.save,
+                              known_shared=[existing, dict(updated, Translation='已有译文')])
+        report = prepared['report']
+        self.assertEqual((report['duplicates'], len(report['conflicts'])), (1, 1))
+        self.assertEqual((report['local_new'], report['pending_verification']), (0, 0))
+        self.assertIsNone(prepared['archive'])
+
+    def test_limit_does_not_hide_additional_verified_candidates(self):
+        self.user.write_bytes(ds.encode_rows(self.catalogue))
+        with patch.object(ds, 'MAX_ROWS', 1), patch.object(ds, 'load_source_index', return_value=self.allowed):
+            prepared = ds.prepare(self.plugin, self.save, catalogue=self.catalogue)
+        self.assertEqual(prepared['report']['local_new'], 2)
+        self.assertEqual(prepared['report']['added'], 1)
+        self.assertIn('超出单包上限 1 条', ds.review_summary(prepared['report']))
+
+    def test_missing_source_index_never_falls_back_to_personal_sources(self):
+        self.user.write_bytes(ds.encode_rows([row('Unknown project label', '项目标签')]))
+        with patch.object(ds, 'SOURCE_INDEX', self.root / 'absent.json'):
+            with self.assertRaisesRegex(ValueError, '来源索引'):
+                ds.prepare(self.plugin, self.save)
+        self.assertFalse((self.save / 'DictionaryContributions').exists())
+
+    def test_old_editor_catalogue_cannot_grant_or_remove_public_eligibility(self):
+        untrusted = row('Unknown project label', '本地名称')
+        verified = row('Ribbon Facing Mode', '条带朝向模式')
+        self.user.write_bytes(ds.encode_rows([untrusted, verified]))
+        prepared = ds.prepare(self.plugin, self.save, catalogue=[untrusted])
+        self.assertEqual(ds.validate_bundle(prepared['archive'], ds.load_source_index())[0], [verified])
+
     def test_scoped_identities_are_exact_and_case_is_preserved(self):
         material = row('Normal', '法线', category='Material')
         blueprint = row('Normal', '正常', category='Blueprint')
@@ -133,6 +204,10 @@ class ShareTests(unittest.TestCase):
 
     def test_privacy_and_non_engine_content_filters(self):
         cases = [
+            (row(translated='停止C:\\Private\\file'), 'project_or_personal_path'),
+            (row(translated='停止BP_Secret'), 'project_or_personal_path'),
+            (row(translated='停止ghp_'+'x'*16), 'possible_private_data'),
+            (row(translated='停止Bearer '+'x'*16), 'possible_private_data'),
             (row('Path C:\\Users\\Name\\File', '路径'), 'project_or_personal_path'),
             (row('Path \\\\server\\private', '路径'), 'project_or_personal_path'),
             (row('Open /Game/FX/Asset.Asset', '打开资源'), 'project_or_personal_path'),
@@ -166,6 +241,22 @@ class ShareTests(unittest.TestCase):
         self.assertIsNone(ds.rejected_reason(row('Uses 50% gray for 2 frames.', '在 2 帧内使用 50% 灰色。')))
         self.assertEqual(ds.rejected_reason(row('Uses %d particles.', '使用粒子。')), 'placeholder_mismatch')
         self.assertEqual(ds.rejected_reason(row('Use /Engine/Path/Name.Name', '使用引擎资源。')), 'identifier_mismatch')
+
+    def test_preview_distinguishes_valid_scoped_entries(self):
+        terms = [row('Normal', '法线', category='Material', namespace='Graph', key='N'),
+                 row('Normal', '正常', category='Blueprint')]
+        self.user.write_bytes(ds.encode_rows(terms))
+        with patch.object(ds, 'load_source_index', return_value=ds.make_allowlist(shared=terms)):
+            prepared = ds.prepare(self.plugin, self.save)
+        preview = Path(prepared['preview_path']).read_text(encoding='utf-8-sig')
+        for text in ('Material', 'Blueprint', 'Namespace=Graph', 'Key=N'):
+            self.assertIn(text, preview)
+
+    def test_empty_release_index_is_not_a_zero_result(self):
+        index = self.root / 'empty.json'
+        index.write_bytes(ds.canonical(ds.make_allowlist()))
+        with patch.object(ds, 'SOURCE_INDEX', index), self.assertRaisesRegex(ValueError, '来源索引'):
+            ds.prepare(self.plugin, self.save)
 
     def test_csv_roundtrip_utf8_multiline_and_limits(self):
         candidate = row('Uses "quoted", separated\ntext.', '使用“引号”和逗号分隔的\n文本。')
@@ -275,13 +366,14 @@ class ShareTests(unittest.TestCase):
                 raise ValueError('redirected path')
             return original(path)
         self.user.write_bytes(ds.encode_rows([row()]))
-        with patch.object(core, 'no_links', side_effect=reject), self.assertRaises(ValueError):
+        with patch.object(core, 'no_links', side_effect=reject), patch.object(ds, 'load_source_index', return_value=self.allowed), self.assertRaises(ValueError):
             ds.prepare(self.plugin, self.save, catalogue=self.catalogue)
         self.assertFalse((self.save / 'DictionaryContributions').exists())
 
     def test_untranslated_duplicate_does_not_clear_a_personal_translation(self):
         self.user.write_bytes(ds.encode_rows([row(), row(translated='')]))
-        prepared = ds.prepare(self.plugin, self.save, catalogue=self.catalogue)
+        with patch.object(ds, 'load_source_index', return_value=self.allowed):
+            prepared = ds.prepare(self.plugin, self.save)
         rows, _, _ = ds.validate_bundle(prepared['archive'], self.allowed)
         self.assertEqual(rows, [row()])
 

@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 29,
-  "VersionName": "0.2.18",
+  "Version": 30,
+  "VersionName": "0.2.19",
   "XHSharedDictionaryVersion": 1,
   "FriendlyName": "虚幻翻译插件",
   "Description": "用于 Niagara、材质与蓝图的界面翻译、中英文搜索和共享词库。",

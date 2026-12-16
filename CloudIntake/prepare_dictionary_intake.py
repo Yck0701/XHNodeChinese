@@ -42,11 +42,19 @@ def prepare(root, terms, long_texts, engines=(), catalogue=()):
     for engine in engines:
         entries.extend(engine_catalogue(engine))
     allowlist = protocol.make_allowlist(entries, rows['User.csv'] + rows['LongText.csv'])
+    # Stock localization alone omits reviewed asset labels, parameter names
+    # and identities from other engine releases. Preserve the released hashes.
+    prior = [protocol.load_source_index()]
+    index = root / 'catalog/dictionary-sources.json'
+    if index.exists():
+        prior.append(protocol.compiled_allowlist(json.loads(index.read_bytes())))
+    for field in ('sources', 'scoped_identities'):
+        allowlist[field] = sorted(set(allowlist[field]).union(*(item[field] for item in prior)))
     protocol.compiled_allowlist(allowlist)
     (root / 'catalog/shared-dictionaries').mkdir(parents=True, exist_ok=True)
     for name in rows:
         core.atomic_write(root / 'catalog/shared-dictionaries' / name, protocol.encode_rows(rows[name]))
-    core.atomic_write(root / 'catalog/dictionary-sources.json', protocol.canonical(allowlist))
+    core.atomic_write(index, protocol.canonical(allowlist))
     scripts = root / '.github/intake'
     workflows = root / '.github/workflows'
     scripts.mkdir(parents=True, exist_ok=True)

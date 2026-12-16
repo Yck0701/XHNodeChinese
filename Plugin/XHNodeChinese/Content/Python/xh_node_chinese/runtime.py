@@ -9,7 +9,7 @@ import unreal
 from . import core
 from .hotkey import ForegroundHotkey
 
-RUNTIME_VERSION = '0.2.18'
+RUNTIME_VERSION = '0.2.19'
 DOCS_URL = 'https://365.kdocs.cn/l/cpi4ASG5Izsi?source=wiki'
 PLUGIN = Path(__file__).absolute().parents[3]
 SAVE = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir())) / 'XHNodeChinese'
@@ -661,14 +661,16 @@ def optimize_dictionary():
 def contribute_dictionary():
     from . import dictionary_share, clipboard
     try:
-        result=dictionary_share.prepare(PLUGIN,SAVE,catalogue=catalogue())
+        result=dictionary_share.prepare(PLUGIN,SAVE)
         report=result['report']
-        count=report['added']
-        details=(f"可提交：{count} 条\n重复及冲突、排除原因详见审阅报告。\n"
-                 f"报告位置：{result['report_path']}\n\n")
-        os.startfile(str(Path(result['report_path']).parent))
+        details=dictionary_share.review_summary(report)+'\n\n请查看文件夹中的「本地审阅.txt」。\n'
+        try:
+            os.startfile(str(Path(result['report_path']).parent))
+        except OSError:
+            details+=result['preview_path']+'\n'
         if not result['archive']:
-            unreal.EditorDialog.show_message('暂无可新增的共享词条',details+'个人词库保持原样。仅已验证的引擎文本可投稿。',unreal.AppMsgType.OK)
+            title='有新增词条，来源待核实' if report['pending_verification'] else '未发现可新增的译文'
+            unreal.EditorDialog.show_message(title,details+'个人词库保持原样。',unreal.AppMsgType.OK)
             return result
         answer=unreal.EditorDialog.show_message('审阅后提交个人词库',details+
             '即将打开公开的 GitHub 投稿页。请先检查 ZIP 中的译文，确认可公开共享，再将 ZIP 拖入投稿页并勾选授权。\n'

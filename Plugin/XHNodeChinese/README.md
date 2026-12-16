@@ -31,6 +31,10 @@
 
 ---
 
+## 插件 0.2.19 · 个人词库投稿
+
+打开「词典与覆盖 → 提交个人词库到共享库」，可分别查看本地新增、可提交、来源待核实的数量。先看「本地审阅.txt」，核对译文后只上传 ZIP。来源待核实的词条保留在本机。
+
 ## 插件 0.2.18 · 自配 API 翻译
 
 个别译文出错时，合格的条目会先导入。打开「任务进度／中断后继续」查看剩余条目和原因，再点翻译按钮只补未处理项。也可以先在个人词典或长文本中手动补译。详见[翻译设置](TRANSLATION.md)。
@@ -93,8 +97,8 @@ JSON、带说明的代码块、表格和两列 CSV 都可识别；格式错误�
 
 需要手动安装时，从下方选择与引擎匹配的包，关闭 UE 后解压，把整个 `XHNodeChinese` 文件夹放进工程的 `Plugins` 文件夹。正确位置：`你的工程/Plugins/XHNodeChinese/XHNodeChinese.uplugin`。手动覆盖前自行备份个人译文。
 
-- [官方 UE 5.8.3 包](https://github.com/Yck0701/XHNodeChinese-new/releases/download/plugin-v0.2.18/XHNodeChinese-0.2.18-UE5.8.3-a02926421132.zip)
-- [定制 UE 5.8.3 包](https://github.com/Yck0701/XHNodeChinese-new/releases/download/plugin-v0.2.18/XHNodeChinese-0.2.18-UE5.8.3-b2f6ec440400.zip)
+- [官方 UE 5.8.3 包](https://github.com/Yck0701/XHNodeChinese-new/releases/download/plugin-v0.2.19/XHNodeChinese-0.2.19-UE5.8.3-a02926421132.zip)
+- [定制 UE 5.8.3 包](https://github.com/Yck0701/XHNodeChinese-new/releases/download/plugin-v0.2.19/XHNodeChinese-0.2.19-UE5.8.3-b2f6ec440400.zip)
 
 ## 会影响项目文件吗？
 
